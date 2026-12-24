@@ -1200,7 +1200,18 @@ class MDF4(MDF_Common[Group]):
         else:
             max_size = (invalidation_size + samples_size) * channel_group.cycles_nr
 
-        if not samples_size or not channel_group.cycles_nr:
+        # not even one record fits in the stored data: the file is damaged, and
+        # sizing the read buffer from this record size could need gigabytes
+        oversized = channel_group.cycles_nr and samples_size > sum(
+            typing.cast(int, info.original_size) for info in group.data_blocks
+        )
+        if oversized:
+            logger.warning(
+                f"Skipping the data of the channel group at address {channel_group.address:#x}: "
+                f"its record size of {samples_size} bytes is larger than the stored data"
+            )
+
+        if oversized or not samples_size or not channel_group.cycles_nr:
             if rm:
                 yield Fragment(b"", offset, _count, b"")
             else:

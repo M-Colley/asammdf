@@ -1508,6 +1508,33 @@ class TestMDF4(unittest.TestCase):
         for signal, value in zip(signals, expected.ravel(), strict=True):
             self.assertTrue(np.array_equal(signal.samples, [value, value]), signal.name)
 
+    def test_record_size_larger_than_stored_data(self) -> None:
+        # regression test: a damaged cg_data_bytes field sized the read buffer
+        timestamps = np.arange(10_000) * 0.01
+        with MDF(version="4.10") as mdf:
+            mdf.configure(write_fragment_size=8000)
+            mdf.append([Signal(timestamps.copy(), timestamps, name="x")])
+            outfile = mdf.save(Path(TestMDF4.tempdir.name) / "record_size.mf4", overwrite=True)
+
+        with MDF(outfile) as mdf:
+            address = mdf.groups[0].channel_group.address
+
+        data = bytearray(outfile.read_bytes())
+        data[address + 96 : address + 100] = struct.pack("<I", 0x1000_0000)  # cg_data_bytes
+        outfile.write_bytes(data)
+
+        with MDF(outfile) as mdf:
+            tracemalloc.start()
+            try:
+                with self.assertLogs("asammdf", "WARNING"):
+                    signal = mdf.get("x")
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+
+        self.assertEqual(len(signal.samples), 0)
+        self.assertLess(peak, 50 * 2**20)
+
     def test_array_axis_in_other_group(self) -> None:
         curve = np.rec.fromarrays(
             [np.ones((3, 3), dtype="<f4"), np.zeros((3, 3), dtype="<f4")],
