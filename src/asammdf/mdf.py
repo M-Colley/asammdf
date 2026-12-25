@@ -45,7 +45,7 @@ from .blocks import v2_v3_constants as v3c
 from .blocks import v4_blocks as v4b
 from .blocks import v4_constants as v4c
 from .blocks.compression_utils import decompress, lz_compress
-from .blocks.conversion_utils import from_dict
+from .blocks.conversion_utils import from_dict, to_dict
 from .blocks.cutils import get_channel_raw_bytes_complete
 from .blocks.mdf_common import (
     LastCallInfo,
@@ -212,6 +212,12 @@ def _copy_start_time(
     ):
         target.tz_offset = source.tz_offset
         target.daylight_save_time = source.daylight_save_time
+
+
+def _same_values(first: NDArray[Any], other: NDArray[Any]) -> bool:
+    if first.dtype.kind in "biufc" and other.dtype.kind in "biufc":
+        return np.array_equal(first, other, equal_nan=True)
+    return np.array_equal(first, other)
 
 
 def _free_name(name: str, used: Container[str], limit: int | None = None) -> str:
@@ -3632,6 +3638,7 @@ class MDF:
             offsets = [0 for _ in files]
 
         cg_dtypes: dict[int, list[np.dtype[Any]]] = {}
+        cg_conversions: dict[int, list[Any]] = {}
         included_channel_names: list[list[str]] = []
         cg_map: dict[int, int] = {}
         invalidation_signals: dict[int, dict[int, int]] = {}
@@ -3916,6 +3923,11 @@ class MDF:
                         MDF._transfer_channel_group_data(merged.groups[cg_nr].channel_group, cg)
                         cg_map[group_index] = cg_nr
                         cg_dtypes[cg_nr] = [sig.samples.dtype for sig in signals]
+                        cg_conversions[cg_nr] = [
+                            mdf.groups[gp_index].channels[ch_index].conversion
+                            for gp_index, channels in included_channels.items()
+                            for ch_index in channels
+                        ]
 
                     else:
                         if different_channel_order:
@@ -3992,6 +4004,30 @@ class MDF:
                                     raise MdfException(
                                         f"internal structure of file {mdf_index} is different; "
                                         f"channel {name} has data type {samples.dtype} instead of {dtype}"
+                                    )
+
+                            # extend also keeps the conversion of the first file
+                            conversions = [
+                                mdf.groups[gp_index].channels[ch_index].conversion
+                                for gp_index, channels in included_channels.items()
+                                for ch_index in channels
+                            ]
+                            if different_channel_order:
+                                conversions = [conversions[remap.index(j)] for j in range(len(remap))]
+                            for name, (samples, _), first, other in zip(
+                                included_channel_names[i],
+                                signals_samples[1:],
+                                cg_conversions[cg_nr],
+                                conversions,
+                                strict=False,
+                            ):
+                                if to_dict(first) != to_dict(other) and not _same_values(
+                                    first.convert(samples) if first else samples,
+                                    other.convert(samples) if other else samples,
+                                ):
+                                    raise MdfException(
+                                        f"internal structure of file {mdf_index} is different; "
+                                        f"channel {name} has a different conversion"
                                     )
                             merged.extend(cg_nr, signals_samples)
 

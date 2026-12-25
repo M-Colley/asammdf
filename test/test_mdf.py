@@ -682,6 +682,21 @@ class TestMDF(unittest.TestCase):
                 np.testing.assert_allclose(slow.timestamps[3:], [1.2, 1.7, 2.2])
                 np.testing.assert_allclose(fast.timestamps[6:], np.linspace(1.2, 2.2, 6))
 
+    def test_concatenate_channel_with_other_conversion(self) -> None:
+        def file(conversion: dict[str, object]) -> MDF:
+            mdf = MDF()
+            mdf.append(Signal(np.array([1, 2], dtype="u1"), np.arange(2.0), name="x", conversion=conversion))
+            return mdf
+
+        first = file({"a": 2.0, "b": 0.0})
+        same_values = file({"a": 2.0, "b": 0.0, "name": "other"})
+        other = file({"a": 10.0, "b": 0.0})
+        with first, same_values, other:
+            with MDF.concatenate([first, same_values], version="4.10", sync=False) as result:
+                np.testing.assert_array_equal(result.get("x").samples, [2, 4, 2, 4])
+            with self.assertRaisesRegex(MdfException, "channel x has a different conversion"):
+                MDF.concatenate([first, other], version="4.10", sync=False)
+
     def test_concatenate_channel_with_other_data_type(self) -> None:
         first, second = MDF(), MDF()
         first.append(Signal(np.arange(3, dtype="f8"), np.arange(3.0), name="x"))
